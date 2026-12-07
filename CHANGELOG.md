@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.3 — 2026-12-07
+
+### Fixed
+
+- Keep terminal rendering correctly scaled when a window moves between displays
+  with different pixel densities. Refresh the glyph atlas before resizing the
+  canvas and measuring the grid.
+
 ## 1.3.2 — 2026-11-09
 
 ### Fixed
