@@ -120,10 +120,13 @@ function renderer(): Renderer {
 }
 
 describe("embedded terminal surface", () => {
+  let devicePixelRatio: number;
+
   beforeEach(() => {
     mocks.engines.length = 0;
     mocks.observers.length = 0;
-    vi.spyOn(window, "devicePixelRatio", "get").mockReturnValue(2);
+    devicePixelRatio = 2;
+    vi.spyOn(window, "devicePixelRatio", "get").mockImplementation(() => devicePixelRatio);
     vi.stubGlobal(
       "OffscreenCanvas",
       class {
@@ -134,15 +137,17 @@ describe("embedded terminal surface", () => {
           this.height = height;
         }
         getContext() {
-          return {
+          const context = {
+            font: "",
             beginPath: vi.fn(),
             clip: vi.fn(),
             fillText: vi.fn(),
-            measureText: () => ({ width: 8 }),
+            measureText: () => ({ width: (parseFloat(context.font.split(" ")[1]) / 26) * 8 }),
             rect: vi.fn(),
             restore: vi.fn(),
             save: vi.fn(),
           };
+          return context;
         }
       },
     );
@@ -213,6 +218,67 @@ describe("embedded terminal surface", () => {
     expect(mocks.engines[0].resize.mock.lastCall).not.toEqual(firstSize);
     expect(canvas.width).toBe(400);
     expect(canvas.height).toBe(200);
+    terminal.dispose();
+  });
+
+  it("updates the atlas and canvas across display changes at a fixed CSS size", async () => {
+    const matchMedia = vi.spyOn(window, "matchMedia");
+    const host = document.createElement("div");
+    const gpu = renderer();
+    const terminal = new Terminal(host, OPTIONS, () => Promise.resolve(gpu));
+    const canvas = host.querySelector("canvas")!;
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(rect(0, 0, 400, 240));
+    await terminal.ready;
+    expect(canvas.width).toBe(800);
+    const engine = mocks.engines[0];
+    expect(engine.resize).toHaveBeenLastCalledWith(100, 15);
+    const notifyResolutionChange = (index: number): void => {
+      const query = matchMedia.mock.results[index]?.value;
+      query?.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+    };
+
+    devicePixelRatio = 1;
+    notifyResolutionChange(0);
+    expect(gpu.setAtlas).toHaveBeenLastCalledWith(expect.objectContaining({ devicePixelRatio: 1 }));
+    expect([canvas.width, canvas.height]).toEqual([400, 240]);
+
+    devicePixelRatio = 2;
+    const observer = mocks.observers[0];
+    observer.callback([], observer as unknown as ResizeObserver);
+    expect(gpu.setAtlas).toHaveBeenLastCalledWith(expect.objectContaining({ devicePixelRatio: 2 }));
+    expect([canvas.width, canvas.height]).toEqual([800, 480]);
+    notifyResolutionChange(1);
+    expect(gpu.setAtlas).toHaveBeenCalledTimes(2);
+    expect(engine.resize).toHaveBeenCalledOnce();
+    expect(matchMedia.mock.calls).toEqual([
+      ["(resolution: 2dppx)"],
+      ["(resolution: 1dppx)"],
+      ["(resolution: 2dppx)"],
+    ]);
+
+    terminal.dispose();
+    devicePixelRatio = 1;
+    notifyResolutionChange(2);
+    expect(matchMedia).toHaveBeenCalledTimes(3);
+    expect(gpu.setAtlas).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the current display scale when the GPU finishes initializing", async () => {
+    const host = document.createElement("div");
+    const gpu = renderer();
+    const terminal = new Terminal(host, OPTIONS, async (_canvas, atlas) => {
+      expect(atlas).toEqual(expect.objectContaining({ devicePixelRatio: 2 }));
+      devicePixelRatio = 1;
+      return gpu;
+    });
+    const canvas = host.querySelector("canvas")!;
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(rect(0, 0, 400, 240));
+    await terminal.ready;
+    expect(gpu.setAtlas).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ devicePixelRatio: 1 }),
+    );
+    expect([canvas.width, canvas.height]).toEqual([400, 240]);
+    expect(mocks.engines[0].resize).toHaveBeenCalledExactlyOnceWith(100, 15);
     terminal.dispose();
   });
 

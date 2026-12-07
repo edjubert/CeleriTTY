@@ -72,6 +72,7 @@ export class Terminal {
   #renderer: Renderer | undefined;
   #atlas: GlyphAtlas | undefined;
   #observer: ResizeObserver | undefined;
+  #resolutionQuery: MediaQueryList | undefined;
   #unbindInput: (() => void) | undefined;
   #unbindFocus: (() => void) | undefined;
   #cursorFocused = false;
@@ -137,15 +138,7 @@ export class Terminal {
     await loadEngine();
     this.#assertLive("start");
 
-    const atlas = new GlyphAtlas(
-      {
-        family: this.#options.font.family,
-        size: this.#options.font.size,
-        weight: this.#options.font.weight ?? "400",
-        lineHeight: this.#options.font.lineHeight ?? 1.2,
-      },
-      window.devicePixelRatio,
-    );
+    const atlas = this.#createAtlas(window.devicePixelRatio);
     let renderer: Renderer | undefined;
     try {
       renderer = await this.#createRenderer(this.#canvas, atlas);
@@ -198,6 +191,7 @@ export class Terminal {
 
     this.#observer = new ResizeObserver(() => this.#remeasure());
     this.#observer.observe(this.#canvas, { box: "content-box" });
+    this.#observeResolution();
     this.#textInput = createNativeTextInput(this.#host, {
       onText: (text) => this.#sendText(text, false),
       onPaste: (text) => this.#sendText(text, true),
@@ -224,6 +218,8 @@ export class Terminal {
     this.#frame = 0;
     safely(this.#observer?.disconnect.bind(this.#observer));
     this.#observer = undefined;
+    this.#resolutionQuery?.removeEventListener("change", this.#handleResolutionChange);
+    this.#resolutionQuery = undefined;
     safely(this.#unbindInput);
     this.#unbindInput = undefined;
     safely(this.#unbindFocus);
@@ -395,7 +391,7 @@ export class Terminal {
       this.#dirty = true;
     }
     if (patch.font !== undefined) {
-      this.#rebuildAtlas();
+      this.#remeasure(true);
     }
   }
 
@@ -594,15 +590,39 @@ export class Terminal {
     }
   }
 
-  #remeasure(): void {
-    const atlas = this.#atlas;
+  #observeResolution(): void {
+    // A change can leave the query unmatched. Watch the new ratio even if a
+    // ResizeObserver callback already updated the atlas.
+    this.#resolutionQuery?.removeEventListener("change", this.#handleResolutionChange);
+    this.#resolutionQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    this.#resolutionQuery.addEventListener("change", this.#handleResolutionChange);
+  }
+
+  readonly #handleResolutionChange = (): void => {
+    this.#observeResolution();
+    if (this.#atlas?.devicePixelRatio !== window.devicePixelRatio) this.#remeasure();
+  };
+
+  #remeasure(fontChanged = false): void {
+    let atlas = this.#atlas;
+    const renderer = this.#renderer;
+    if (atlas === undefined || renderer === undefined) return;
+    const ratio = window.devicePixelRatio;
+    // The atlas, canvas and grid all use physical pixels. Update the atlas
+    // first, including when GPU initialization or a resize spans a DPI change.
+    if (fontChanged || atlas.devicePixelRatio !== ratio) {
+      atlas = this.#createAtlas(ratio);
+      renderer.setAtlas(atlas);
+      this.#atlas = atlas;
+    }
+
     const engine = this.#engine;
-    if (atlas === undefined || engine === undefined) return;
+    if (engine === undefined) return;
 
     const bounds = this.#surfaceBounds();
-    const measured = measureSurface(bounds, atlas.cell, window.devicePixelRatio);
+    const measured = measureSurface(bounds, atlas.cell, ratio);
     if (measured === null) return;
-    const cellHeight = atlas.cell.height / window.devicePixelRatio;
+    const cellHeight = atlas.cell.height / ratio;
     if (cellHeight !== this.#wheelCellHeight) this.#wheel.reset();
     this.#wheelCellHeight = cellHeight;
 
@@ -625,22 +645,16 @@ export class Terminal {
     this.#emit("resize", changed);
   }
 
-  #rebuildAtlas(): void {
-    const renderer = this.#renderer;
-    if (renderer === undefined) return;
-
-    const atlas = new GlyphAtlas(
+  #createAtlas(ratio: number): GlyphAtlas {
+    return new GlyphAtlas(
       {
         family: this.#options.font.family,
         size: this.#options.font.size,
         weight: this.#options.font.weight ?? "400",
         lineHeight: this.#options.font.lineHeight ?? 1.2,
       },
-      window.devicePixelRatio,
+      ratio,
     );
-    this.#atlas = atlas;
-    renderer.setAtlas(atlas);
-    this.#remeasure();
   }
 
   #handleKeyDown(event: KeyboardEvent): void {
